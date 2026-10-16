@@ -67,6 +67,7 @@ uv run --locked pre-commit install
 uv run --locked pre-commit run --all-files
 ```
 
-The hooks use the locked tools through uv: lock consistency, Ruff lint fixes,
-Ruff formatting, and a project-wide ty check. Dev dependencies are excluded from
+The local hooks use the locked tools through uv for lock consistency, Ruff lint
+fixes, and Ruff formatting. The official `astral-sh/ty-pre-commit` hook pins ty
+separately and checks the whole project with locked project dependencies. Dev dependencies are excluded from
 the deployed application environments.
