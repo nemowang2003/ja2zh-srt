@@ -41,3 +41,6 @@ line-length = 100
 [tool.ruff.lint]
 select = ["E", "W", "F", "I"]
 ignore = ["E501"]
+
+[tool.uv]
+default-groups = ["dev", "build"]
