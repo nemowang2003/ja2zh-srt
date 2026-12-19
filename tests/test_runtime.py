@@ -86,3 +86,15 @@ class PipelineTests(unittest.TestCase):
         for text in ["[1]\n你好", "[1]\n你好\n[1]\n再见"]:
             with self.assertRaises(TranslationError):
                 parse_translation_response(text, expected_ids=[1, 2])
+
+    def test_check_rejects_malformed_model_list(self):
+        import httpx
+
+        response = httpx.Response(
+            200, json={"data": [{}]}, request=httpx.Request("GET", "http://test")
+        )
+        with patch("httpx.get", return_value=response):
+            result = CliRunner().invoke(main, ["check", "--device", "cpu"])
+        self.assertEqual(result.exit_code, 1)
+        self.assertIn("Error:", result.output)
+        self.assertIn("models", result.output)

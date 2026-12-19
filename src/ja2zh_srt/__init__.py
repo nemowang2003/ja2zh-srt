@@ -4,25 +4,17 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import click
+import httpx
 from audio_transcribe import Transcriber, compute_type_for
+from openai import OpenAIError
 
-from .subtitles import write_srt
-from .translate import SakuraConfig, TranslationError, default_translated_path, translate_file
+from .subtitles import SubtitleSegment, write_srt
+from .translate import SakuraConfig, default_translated_path, translate_file
 
+PIPELINE_ERRORS = (OpenAIError, OSError, ValueError, RuntimeError, ImportError, httpx.HTTPError)
 MP3_SUFFIX = ".mp3"
 JA_SRT_SUFFIX = ".ja.srt"
-
-
-@dataclass(frozen=True)
-class TranscriptionJob:
-    audio_path: Path
-    output_path: Path
-
-
-@dataclass(frozen=True)
-class TranslationJob:
-    input_path: Path
-    output_path: Path
+ZH_SRT_SUFFIX = ".zh.srt"
 
 
 @dataclass(frozen=True)
@@ -68,7 +60,6 @@ def main() -> None:
 @click.option("--api-key", envvar="JA2ZH_SRT_API_KEY", default="not-needed")
 def check(device: str, llm_url: str, api_key: str) -> None:
     """Check transcription acceleration and the configured LLM endpoint."""
-    import httpx
 
     try:
         print(f"transcription: device={device} compute={compute_type_for(device)}")
@@ -78,9 +69,15 @@ def check(device: str, llm_url: str, api_key: str) -> None:
             timeout=10,
         )
         response.raise_for_status()
-        print(f"LLM endpoint: {llm_url}; models={[m['id'] for m in response.json()['data']]}")
-    except (RuntimeError, OSError, httpx.HTTPError) as error:
+    except PIPELINE_ERRORS as error:
         raise click.ClickException(str(error)) from error
+    try:
+        models = response.json()["data"]
+        if not isinstance(models, list) or not all(isinstance(m["id"], str) for m in models):
+            raise ValueError("expected a list of models with string IDs")
+    except (ValueError, KeyError, TypeError) as error:
+        raise click.ClickException(f"invalid /models response: {error}") from error
+    print(f"LLM endpoint: {llm_url}; models={[m['id'] for m in models]}")
 
 
 @main.command("run", hidden=True)
@@ -108,127 +105,109 @@ def run(target: Path, **kwargs) -> None:
     """Run the subtitle pipeline using the audio-transcribe SDK and an LLM API."""
     try:
         process_target(target, PipelineOptions(**kwargs))
-    except (TranslationError, OSError, ValueError, RuntimeError) as exc:
+    except PIPELINE_ERRORS as exc:
         raise click.ClickException(str(exc)) from exc
 
 
+def _file_key(path: Path) -> tuple[Path, str] | None:
+    """Group related files by Japanese subtitle path, preserving the basename's case."""
+    for suffix in (MP3_SUFFIX, JA_SRT_SUFFIX, ZH_SRT_SUFFIX):
+        if path.name.lower().endswith(suffix):
+            return path.with_name(path.name[: -len(suffix)] + JA_SRT_SUFFIX), suffix
+    return None
+
+
 def process_target(target: Path, options: PipelineOptions) -> None:
-    if target.is_dir():
-        process_directory(target, options)
-        return
+    directory = target.is_dir()
+    selected = None if directory else _file_key(target)
+    if not directory and (not target.is_file() or not selected or selected[1] == ZH_SRT_SUFFIX):
+        raise click.ClickException(f"expected an .mp3 file, .ja.srt file, or directory: {target}")
 
-    if not target.is_file():
-        raise click.ClickException(f"not a file or directory: {target}")
+    paths = target.rglob("*") if directory else target.parent.iterdir()
+    groups: dict[Path, dict[str, Path]] = {}
+    conflicts: set[Path] = set()
+    for path in paths:
+        entry = _file_key(path)
+        if not entry:
+            continue
+        key, suffix = entry
+        if selected and (key != selected[0] or (suffix == MP3_SUFFIX and path != target)):
+            continue
+        if not path.is_file():
+            continue
+        group = groups.setdefault(key, {})
+        if suffix in group:
+            click.echo(f"conflicting files: {group[suffix]} and {path}", err=True)
+            conflicts.add(key)
+        group[suffix] = path
 
-    if target.suffix.lower() == MP3_SUFFIX:
-        process_mp3_file(target, options)
-        return
+    transcriptions: dict[Path, Path] = {}
+    translations: dict[Path, Path] = {}
+    for key in sorted(groups.keys() - conflicts):
+        group = groups[key]
+        if MP3_SUFFIX not in group and JA_SRT_SUFFIX not in group:
+            continue
+        ja = group.get(JA_SRT_SUFFIX, key)
+        zh = group.get(ZH_SRT_SUFFIX, default_translated_path(ja))
+        if MP3_SUFFIX in group:
+            if options.force or JA_SRT_SUFFIX not in group:
+                transcriptions[group[MP3_SUFFIX]] = ja
+            else:
+                print(f"skip existing {ja}")
+        if options.force or ZH_SRT_SUFFIX not in group:
+            translations[ja] = zh
+        else:
+            print(f"skip existing {zh}")
 
-    if is_ja_srt(target):
-        process_ja_srt_file(target, options)
-        return
-
-    raise click.ClickException(f"expected an .mp3 file, .ja.srt file, or directory: {target}")
-
-
-def process_mp3_file(audio_path: Path, options: PipelineOptions) -> None:
-    ja_path = japanese_subtitle_path(audio_path)
-    zh_path = chinese_subtitle_path(audio_path)
-
-    if options.force or not ja_path.exists():
-        run_transcriptions([TranscriptionJob(audio_path, ja_path)], options)
-    else:
-        print(f"skip existing {ja_path}")
-
-    if not ja_path.exists():
-        raise click.ClickException(f"missing Japanese subtitles after transcription: {ja_path}")
-
-    if options.force or not zh_path.exists():
-        run_translations([TranslationJob(ja_path, zh_path)], options)
-    else:
-        print(f"skip existing {zh_path}")
-
-
-def process_ja_srt_file(subtitle_path: Path, options: PipelineOptions) -> None:
-    zh_path = default_translated_path(subtitle_path)
-    if options.force or not zh_path.exists():
-        run_translations([TranslationJob(subtitle_path, zh_path)], options)
-    else:
-        print(f"skip existing {zh_path}")
-
-
-def process_directory(directory: Path, options: PipelineOptions) -> None:
-    audio_paths = sorted(path for path in directory.rglob("*.mp3") if path.is_file())
-    if audio_paths:
-        print(f"found {len(audio_paths)} mp3 file(s)")
-    else:
-        print(f"no mp3 files found under {directory}")
-
-    transcription_jobs = [
-        TranscriptionJob(audio_path, japanese_subtitle_path(audio_path))
-        for audio_path in audio_paths
-        if options.force or not japanese_subtitle_path(audio_path).exists()
-    ]
-    if not options.force:
-        for audio_path in audio_paths:
-            ja_path = japanese_subtitle_path(audio_path)
-            if ja_path.exists():
-                print(f"skip existing {ja_path}")
-    if audio_paths:
-        run_transcriptions(transcription_jobs, options)
-
-    ja_paths = sorted(path for path in directory.rglob(f"*{JA_SRT_SUFFIX}") if path.is_file())
-    if not ja_paths:
-        print(f"no .ja.srt files found under {directory}")
-        return
-
-    translation_jobs = [
-        TranslationJob(ja_path, default_translated_path(ja_path))
-        for ja_path in ja_paths
-        if options.force or not default_translated_path(ja_path).exists()
-    ]
-    if not options.force:
-        for ja_path in ja_paths:
-            zh_path = default_translated_path(ja_path)
-            if zh_path.exists():
-                print(f"skip existing {zh_path}")
-    run_translations(translation_jobs, options)
+    failed = len(conflicts)
+    if transcriptions:
+        failed_sources = run_transcriptions(transcriptions, options)
+        failed += len(failed_sources)
+        for source in failed_sources:
+            # A failed forced transcription may have left an older SRT in place.
+            translations.pop(source, None)
+    if translations:
+        failed += run_translations(translations, options)
+    if failed:
+        raise click.ClickException(f"{failed} file(s) failed")
+    if not transcriptions and not translations:
+        print("no files to process")
 
 
-def run_transcriptions(jobs: list[TranscriptionJob], options: PipelineOptions) -> None:
-    if not jobs:
-        print("transcription skipped; all .ja.srt files already exist")
-        return
-
+def run_transcriptions(jobs: dict[Path, Path], options: PipelineOptions) -> set[Path]:
     print(f"transcribing {len(jobs)} file(s)")
-    with Transcriber(
-        model=options.whisper_model,
-        device=options.device,
-        compute_type=options.compute_type,
-    ) as transcriber:
-        for job in jobs:
-            from .subtitles import SubtitleSegment
+    failed = set()
+    try:
+        with Transcriber(
+            model=options.whisper_model,
+            device=options.device,
+            compute_type=options.compute_type,
+        ) as transcriber:
+            for audio, output in jobs.items():
+                try:
+                    result = transcriber.transcribe(
+                        audio,
+                        language="ja",
+                        beam_size=options.beam_size,
+                        vad_filter=options.vad,
+                        condition_on_previous_text=False,
+                    )
+                    segments = [
+                        SubtitleSegment(index=i, start=s.start, end=s.end, text=s.text)
+                        for i, s in enumerate(result.segments, 1)
+                    ]
+                    write_srt(segments, output)
+                    print(f"wrote {output}")
+                except PIPELINE_ERRORS as exc:
+                    click.echo(f"{audio}: {exc}", err=True)
+                    failed.add(output)
+    except PIPELINE_ERRORS as exc:
+        click.echo(f"transcription failed: {exc}", err=True)
+        return set(jobs.values())
+    return failed
 
-            result = transcriber.transcribe(
-                job.audio_path,
-                language="ja",
-                beam_size=options.beam_size,
-                vad_filter=options.vad,
-                condition_on_previous_text=False,
-            )
-            segments = [
-                SubtitleSegment(index=i, start=s.start, end=s.end, text=s.text)
-                for i, s in enumerate(result.segments, 1)
-            ]
-            write_srt(segments, job.output_path)
-            print(f"wrote {job.output_path}")
 
-
-def run_translations(jobs: list[TranslationJob], options: PipelineOptions) -> None:
-    if not jobs:
-        print("translation skipped; all .zh.srt files already exist")
-        return
-
+def run_translations(jobs: dict[Path, Path], options: PipelineOptions) -> int:
     print(f"translating {len(jobs)} file(s)")
     config = SakuraConfig(
         base_url=options.llm_url,
@@ -237,20 +216,12 @@ def run_translations(jobs: list[TranslationJob], options: PipelineOptions) -> No
         temperature=options.temperature,
         top_p=options.top_p,
     )
-    for job in jobs:
-        translate_file(
-            job.input_path, job.output_path, config=config, batch_size=options.batch_size
-        )
-        print(f"wrote {job.output_path}")
-
-
-def japanese_subtitle_path(audio_path: Path) -> Path:
-    return audio_path.with_suffix(JA_SRT_SUFFIX)
-
-
-def chinese_subtitle_path(audio_path: Path) -> Path:
-    return audio_path.with_suffix(".zh.srt")
-
-
-def is_ja_srt(path: Path) -> bool:
-    return path.name.lower().endswith(JA_SRT_SUFFIX)
+    failed = 0
+    for source, output in jobs.items():
+        try:
+            translate_file(source, output, config=config, batch_size=options.batch_size)
+            print(f"wrote {output}")
+        except PIPELINE_ERRORS as exc:
+            click.echo(f"{source}: {exc}", err=True)
+            failed += 1
+    return failed

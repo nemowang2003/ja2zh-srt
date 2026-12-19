@@ -301,12 +301,13 @@ def _complete_chat(
     response = raw.parse()
     if not isinstance(response, ChatCompletion):
         raise TranslationError("Sakura returned a streaming response to a non-streaming request")
-    if not response.choices:
+    if not isinstance(response.choices, list) or not response.choices:
         raise TranslationError("Sakura returned no choices")
     choice = response.choices[0]
-    if choice.finish_reason != "stop":
-        raise TranslationError(f"Incomplete translation (finish_reason={choice.finish_reason})")
-    content = choice.message.content if choice.message else None
+    reason = getattr(choice, "finish_reason", None)
+    if reason != "stop":
+        raise TranslationError(f"Incomplete translation (finish_reason={reason})")
+    content = getattr(choice.message, "content", None)
     if not isinstance(content, str) or not content.strip():
         raise TranslationError("Sakura returned an empty response")
     return content
@@ -323,10 +324,7 @@ def _strip_code_fence(text: str) -> str:
 
 
 def _replace_language_suffix(input_path: Path, language: str) -> Path:
-    subtitle_suffix = input_path.suffix
     stem = input_path.stem
-    if stem.endswith(".ja"):
-        stem = stem.removesuffix(".ja")
-    elif stem.endswith(".zh") or stem.endswith(".ja-zh"):
+    if stem.lower().endswith((".ja", ".zh", ".ja-zh")):
         stem = stem.rsplit(".", 1)[0]
-    return input_path.with_name(f"{stem}.{language}{subtitle_suffix}")
+    return input_path.with_name(f"{stem}.{language}.srt")

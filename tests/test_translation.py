@@ -41,6 +41,21 @@ class TranslationTests(unittest.TestCase):
                 main, [str(self.source), "-f", "--api-key", "test", "--llm-url", "http://test/v1"]
             )
 
+    def test_api_failure_is_a_cli_error(self):
+        result = self.translate(httpx.Response(503, json={"error": {"message": "unavailable"}}))
+        self.assertEqual(result.exit_code, 1)
+        self.assertIn("Error:", result.output)
+        self.assertIn("503", result.output)
+        self.assertFalse(self.output.exists())
+
+    def test_malformed_choices_are_cli_errors(self):
+        for choices in ([], [None], [{"finish_reason": "stop", "message": "broken"}]):
+            with self.subTest(choices=choices):
+                result = self.translate(httpx.Response(200, json={"choices": choices}))
+                self.assertEqual(result.exit_code, 1)
+                self.assertIn("Error:", result.output)
+                self.assertFalse(self.output.exists())
+
     def test_truncated_translation_does_not_overwrite(self):
         self.output.write_text("previous")
         result = self.translate(completion("[1] 你", "length"))
