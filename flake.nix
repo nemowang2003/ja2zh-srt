@@ -79,6 +79,7 @@
           // {
             python-env = environment;
             tests.unit = pkgs.runCommand "ja2zh-srt-unit" {} ''
+              export SSL_CERT_FILE="${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt"
               export PYTHONDONTWRITEBYTECODE=1
               ${environment}/bin/python -m unittest discover -s ${self}/tests
               touch "$out"

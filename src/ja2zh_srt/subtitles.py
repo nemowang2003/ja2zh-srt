@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import timedelta
 from pathlib import Path
+from uuid import uuid4
 
 import srt
 
@@ -28,19 +29,29 @@ def write_subtitles(segments: list[SubtitleSegment], path: Path) -> None:
 
 
 def read_srt(path: Path) -> list[SubtitleSegment]:
-    return [
-        SubtitleSegment(
-            index=int(subtitle.index),
-            start=subtitle.start.total_seconds(),
-            end=subtitle.end.total_seconds(),
-            text=subtitle.content.strip(),
-        )
-        for subtitle in srt.parse(path.read_text(encoding="utf-8"))
-        if subtitle.content.strip()
-    ]
+    segments = []
+    try:
+        for cue in srt.parse(path.read_text(encoding="utf-8-sig")):
+            if cue.index is None or not cue.content.strip():
+                raise ValueError(f"missing index or text in cue {len(segments) + 1}")
+            segments.append(
+                SubtitleSegment(
+                    index=int(cue.index),
+                    start=cue.start.total_seconds(),
+                    end=cue.end.total_seconds(),
+                    text=cue.content.strip(),
+                )
+            )
+    except (srt.SRTParseError, ValueError, OverflowError) as exc:
+        raise ValueError(f"invalid SRT {path}: {exc}") from exc
+    if not segments:
+        raise ValueError(f"no subtitles in {path}")
+    return segments
 
 
 def write_srt(segments: list[SubtitleSegment], path: Path) -> None:
+    if not segments or any(not segment.text.strip() for segment in segments):
+        raise ValueError(f"refusing to write empty subtitles or cues: {path}")
     subtitles = [
         srt.Subtitle(
             index=segment.index,
@@ -49,9 +60,18 @@ def write_srt(segments: list[SubtitleSegment], path: Path) -> None:
             content=segment.text.strip(),
         )
         for segment in segments
-        if segment.text.strip()
     ]
-    path.write_text(srt.compose(subtitles), encoding="utf-8")
+    content = srt.compose(subtitles, reindex=False)
+    temporary = path.with_name(f".{uuid4().hex}.tmp")
+    stream = temporary.open("x", encoding="utf-8")
+    try:
+        with stream:
+            if path.is_file():
+                temporary.chmod(path.stat().st_mode & 0o777)
+            stream.write(content)
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def bilingual_segments(

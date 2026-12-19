@@ -123,10 +123,12 @@ def _translate_batch(
     complete: Callable[[list[ChatCompletionMessageParam]], str] | None,
 ) -> list[SubtitleSegment]:
     messages = _build_messages(batch)
-    raw_response = (
-        complete(messages) if complete else _complete_chat(client, config=config, messages=messages)
-    )
     try:
+        raw_response = (
+            complete(messages)
+            if complete
+            else _complete_chat(client, config=config, messages=messages)
+        )
         texts = parse_translation_response(
             raw_response,
             expected_ids=range(1, len(batch) + 1),
@@ -173,6 +175,8 @@ def parse_translation_response(
     blocks = _parse_numbered_blocks(_strip_code_fence(raw_response))
     translations_by_id: dict[int, str] = {}
     for block_id, text in blocks:
+        if not text.strip():
+            raise TranslationError(f"Sakura returned empty translation block [{block_id}]")
         if block_id in translations_by_id:
             raise TranslationError(f"Sakura returned duplicate translation block [{block_id}]")
         translations_by_id[block_id] = text
@@ -297,8 +301,13 @@ def _complete_chat(
     response = raw.parse()
     if not isinstance(response, ChatCompletion):
         raise TranslationError("Sakura returned a streaming response to a non-streaming request")
-    content = response.choices[0].message.content
-    if not content:
+    if not response.choices:
+        raise TranslationError("Sakura returned no choices")
+    choice = response.choices[0]
+    if choice.finish_reason != "stop":
+        raise TranslationError(f"Incomplete translation (finish_reason={choice.finish_reason})")
+    content = choice.message.content if choice.message else None
+    if not isinstance(content, str) or not content.strip():
         raise TranslationError("Sakura returned an empty response")
     return content
 
