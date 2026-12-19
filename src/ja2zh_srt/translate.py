@@ -12,16 +12,13 @@ from openai.types.chat import ChatCompletion, ChatCompletionMessageParam
 
 from .subtitles import SubtitleSegment, bilingual_segments, read_subtitles, write_subtitles
 
+DEFAULT_URL = "http://127.0.0.1:4000/v1"
+DEFAULT_API_KEY = "not-needed"
+DEFAULT_MODEL = "sakura"
+
 
 class TranslationError(RuntimeError):
     pass
-
-
-DEFAULT_GLOSSARY: tuple[tuple[str, str, str], ...] = (
-    ("アオイちゃん", "葵酱", "角色名或称呼"),
-    ("葵ちゃん", "葵酱", "角色名或称呼"),
-    ("葵くん", "葵君", "角色名或称呼"),
-)
 
 
 @dataclass(frozen=True)
@@ -31,6 +28,7 @@ class SakuraConfig:
     model: str
     temperature: float = 0.3
     top_p: float = 0.8
+    glossary: str = ""
 
     @classmethod
     def from_env(
@@ -41,22 +39,15 @@ class SakuraConfig:
         model: str | None = None,
         temperature: float = 0.3,
         top_p: float = 0.8,
+        glossary: str = "",
     ) -> SakuraConfig:
-        resolved_base_url = base_url or os.environ.get("SAKURA_BASE_URL")
-        resolved_api_key = api_key or os.environ.get("SAKURA_API_KEY", "not-needed")
-        resolved_model = model or os.environ.get("SAKURA_MODEL")
-        if not resolved_base_url:
-            raise TranslationError(
-                "missing Sakura API base URL; set SAKURA_BASE_URL or pass base_url"
-            )
-        if not resolved_model:
-            raise TranslationError("missing Sakura model; set SAKURA_MODEL or pass model")
         return cls(
-            base_url=resolved_base_url,
-            api_key=resolved_api_key,
-            model=resolved_model,
+            base_url=base_url or os.getenv("JA2ZH_SRT_LLM_URL") or DEFAULT_URL,
+            api_key=api_key or os.getenv("JA2ZH_SRT_API_KEY") or DEFAULT_API_KEY,
+            model=model or os.getenv("JA2ZH_SRT_LLM_MODEL") or DEFAULT_MODEL,
             temperature=temperature,
             top_p=top_p,
+            glossary=glossary,
         )
 
 
@@ -122,7 +113,7 @@ def _translate_batch(
     config: SakuraConfig,
     complete: Callable[[list[ChatCompletionMessageParam]], str] | None,
 ) -> list[SubtitleSegment]:
-    messages = _build_messages(batch)
+    messages = _build_messages(batch, config.glossary)
     try:
         raw_response = (
             complete(messages)
@@ -205,7 +196,9 @@ def default_bilingual_path(input_path: Path) -> Path:
     return _replace_language_suffix(input_path, "ja-zh")
 
 
-def _build_messages(batch: list[SubtitleSegment]) -> list[ChatCompletionMessageParam]:
+def _build_messages(
+    batch: list[SubtitleSegment], glossary: str
+) -> list[ChatCompletionMessageParam]:
     return [
         {
             "role": "system",
@@ -220,7 +213,7 @@ def _build_messages(batch: list[SubtitleSegment]) -> list[ChatCompletionMessageP
             "role": "user",
             "content": (
                 "参考以下术语表（可为空，格式为 src->dst #备注）：\n"
-                f"{_format_glossary(DEFAULT_GLOSSARY)}\n\n"
+                f"{glossary}\n\n"
                 "根据以上术语表的对应关系和备注，结合上下文，"
                 "将下面的文本从日文翻译成简体中文。\n"
                 "请保留每个 [数字] 编号，只翻译编号下面的正文。"
@@ -239,10 +232,6 @@ def _format_numbered_blocks(batch: list[SubtitleSegment]) -> str:
     return "\n\n".join(
         f"[{block_id}]\n{segment.text.strip()}" for block_id, segment in enumerate(batch, start=1)
     )
-
-
-def _format_glossary(glossary: tuple[tuple[str, str, str], ...]) -> str:
-    return "\n".join(f"{source}->{target} #{note}" for source, target, note in glossary)
 
 
 def _parse_numbered_blocks(text: str) -> list[tuple[int, str]]:

@@ -9,7 +9,14 @@ from audio_transcribe import Transcriber, compute_type_for
 from openai import OpenAIError
 
 from .subtitles import SubtitleSegment, write_srt
-from .translate import SakuraConfig, default_translated_path, translate_file
+from .translate import (
+    DEFAULT_API_KEY,
+    DEFAULT_MODEL,
+    DEFAULT_URL,
+    SakuraConfig,
+    default_translated_path,
+    translate_file,
+)
 
 PIPELINE_ERRORS = (OpenAIError, OSError, ValueError, RuntimeError, ImportError, httpx.HTTPError)
 MP3_SUFFIX = ".mp3"
@@ -31,6 +38,7 @@ class PipelineOptions:
     llm_url: str
     api_key: str
     llm_model: str
+    glossary: str = ""
 
 
 class Ja2ZhSrtGroup(click.Group):
@@ -54,10 +62,8 @@ def main() -> None:
 
 @main.command()
 @click.option("--device", type=click.Choice(["cuda", "cpu"]), default="cuda")
-@click.option(
-    "--llm-url", envvar="JA2ZH_SRT_LLM_URL", default="http://127.0.0.1:4000/v1", show_default=True
-)
-@click.option("--api-key", envvar="JA2ZH_SRT_API_KEY", default="not-needed")
+@click.option("--llm-url", envvar="JA2ZH_SRT_LLM_URL", default=DEFAULT_URL, show_default=True)
+@click.option("--api-key", envvar="JA2ZH_SRT_API_KEY", default=DEFAULT_API_KEY)
 def check(device: str, llm_url: str, api_key: str) -> None:
     """Check transcription acceleration and the configured LLM endpoint."""
 
@@ -91,20 +97,24 @@ def check(device: str, llm_url: str, api_key: str) -> None:
 @click.option("--batch-size", default=8, show_default=True, type=click.IntRange(1))
 @click.option("--temperature", default=0.3, show_default=True, type=click.FloatRange(0.0))
 @click.option("--top-p", default=0.8, show_default=True, type=click.FloatRange(0.0, 1.0))
-@click.option(
-    "--llm-url", envvar="JA2ZH_SRT_LLM_URL", default="http://127.0.0.1:4000/v1", show_default=True
-)
+@click.option("--llm-url", envvar="JA2ZH_SRT_LLM_URL", default=DEFAULT_URL, show_default=True)
 @click.option(
     "--api-key",
     envvar="JA2ZH_SRT_API_KEY",
-    default="not-needed",
+    default=DEFAULT_API_KEY,
     help="LLM API key; prefer JA2ZH_SRT_API_KEY environment variable.",
 )
-@click.option("--llm-model", envvar="JA2ZH_SRT_LLM_MODEL", default="sakura", show_default=True)
-def run(target: Path, **kwargs) -> None:
+@click.option("--llm-model", envvar="JA2ZH_SRT_LLM_MODEL", default=DEFAULT_MODEL, show_default=True)
+@click.option(
+    "--glossary",
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    help="UTF-8 glossary, one source->translation #note per line.",
+)
+def run(target: Path, glossary: Path | None, **kwargs) -> None:
     """Run the subtitle pipeline using the audio-transcribe SDK and an LLM API."""
     try:
-        process_target(target, PipelineOptions(**kwargs))
+        terms = glossary.read_text(encoding="utf-8-sig").strip() if glossary else ""
+        process_target(target, PipelineOptions(glossary=terms, **kwargs))
     except PIPELINE_ERRORS as exc:
         raise click.ClickException(str(exc)) from exc
 
@@ -215,6 +225,7 @@ def run_translations(jobs: dict[Path, Path], options: PipelineOptions) -> int:
         model=options.llm_model,
         temperature=options.temperature,
         top_p=options.top_p,
+        glossary=options.glossary,
     )
     failed = 0
     for source, output in jobs.items():
