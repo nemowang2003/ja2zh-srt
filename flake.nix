@@ -116,6 +116,9 @@
         packages = [pkgs.uv pkgs.python314];
         UV_PYTHON = pkgs.python314.interpreter;
         UV_PYTHON_DOWNLOADS = "never";
+        shellHook = pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
+          export LD_LIBRARY_PATH="${pkgs.lib.makeLibraryPath [pkgs.stdenv.cc.cc.lib pkgs.zlib]}''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+        '';
       };
     });
     formatter = each-system (system: nixpkgs.legacyPackages.${system}.alejandra);
