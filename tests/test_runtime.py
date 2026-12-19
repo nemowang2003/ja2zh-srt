@@ -93,7 +93,10 @@ class PipelineTests(unittest.TestCase):
         response = httpx.Response(
             200, json={"data": [{}]}, request=httpx.Request("GET", "http://test")
         )
-        with patch("httpx.get", return_value=response):
+        with (
+            patch("ja2zh_srt.compute_type_for", return_value="int8"),
+            patch("httpx.get", return_value=response),
+        ):
             result = CliRunner().invoke(main, ["check", "--device", "cpu"])
         self.assertEqual(result.exit_code, 1)
         self.assertIn("Error:", result.output)

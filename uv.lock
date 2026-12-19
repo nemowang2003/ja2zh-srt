@@ -27,7 +27,7 @@ wheels = [
 [[package]]
 name = "audio-transcribe"
 version = "0.2.0"
-source = { git = "https://github.com/nemowang2003/audio-transcribe#d7dfe928a91c4d0e5d8b5843f23b5000fbf46740" }
+source = { git = "https://github.com/nemowang2003/audio-transcribe#2bf7f9e3bce7f5b0381ff434409d4001dee06a54" }
 dependencies = [
     { name = "av" },
     { name = "faster-whisper" },

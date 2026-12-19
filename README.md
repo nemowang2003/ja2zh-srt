@@ -45,16 +45,20 @@ nix flake check
 nix build .#cuda
 ```
 
-Python 依赖中直接声明 `audio-transcribe`，uv 从其主分支解析并在 `uv.lock`
-中固定具体 Git commit。Nix flake 的 `audio-transcribe` input 固定同一 commit，通过
-`audio-transcribe` input 按相同 Python 版本构建 SDK；提供普通 CPU 包及 x86_64 Linux
-CUDA 包。系统 CUDA/WSL 运行库由 Nix 包装器提供，其他加速后端暂未实现。
+uv 从 `audio-transcribe` 主分支解析 SDK，`uv.lock` 固定具体提交。独立 Nix 构建的
+`flake.lock` 固定同一提交。上层 flake 可设置
+`ja2zh-srt.inputs.audio-transcribe.follows = "audio-transcribe";`，
+让 SDK 源码、测试和 CUDA 库配置共用上层输入。Python 的其他依赖仍由本仓库的
+`uv.lock` 决定。更新 SDK 时运行 `uv lock --upgrade-package audio-transcribe` 和
+`nix flake update audio-transcribe`，核对提交一致后运行 `nix flake check`。
+
+Nix 提供普通 CPU 包及 x86_64 Linux CUDA 包。系统 CUDA/WSL 运行库由 Nix 包装器提供。
 本项目不再需要 CUDA llama-server、Pixi 或外部 ffmpeg。
 
 ## Locked Nix builds
 
-Nix builds resolve the project's `uv.lock` with uv2nix. Python dependencies,
-including optional extras, come from that lock; nixpkgs supplies the interpreter,
+Nix builds resolve the project's `uv.lock` with uv2nix. The SDK source comes from
+the `audio-transcribe` flake input. Nixpkgs supplies the interpreter
 and system libraries. The `build` dependency group
 locks `uv_build` in `uv.lock`. Nix builds use `--force-pep517` and explicitly
 provide that locked backend instead of uv's bundled version. Other build

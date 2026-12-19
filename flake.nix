@@ -33,6 +33,10 @@
     mk-application = pkgs: (pkgs.callPackages pyproject-nix.build.util {}).mkApplication;
   in {
     lib.runtimeOverlay = _: final: prev: {
+      # A consuming flake can share its SDK source via inputs.audio-transcribe.follows.
+      audio-transcribe = prev.audio-transcribe.overrideAttrs {
+        src = audio-transcribe.outPath;
+      };
       srt = prev.srt.overrideAttrs (old: {
         nativeBuildInputs = (old.nativeBuildInputs or []) ++ final.resolveBuildSystem {setuptools = [];};
       });

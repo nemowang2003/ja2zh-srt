@@ -16,11 +16,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1792697208,
-        "narHash": "sha256-7gD1ZHPMUwdLjs9v3bgukwcTOu8lwCvEq8f71MA2NBA=",
+        "lastModified": 1797653337,
+        "narHash": "sha256-8wqNpJaBX/p7rMn11UI1yii8RkDByDkgph4xKu02Vdk=",
         "owner": "nemowang2003",
         "repo": "audio-transcribe",
-        "rev": "d7dfe928a91c4d0e5d8b5843f23b5000fbf46740",
+        "rev": "2bf7f9e3bce7f5b0381ff434409d4001dee06a54",
         "type": "github"
       },
       "original": {
