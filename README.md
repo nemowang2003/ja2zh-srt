@@ -1,19 +1,25 @@
 # ja2zh-srt
 
 日语音频 → 日语 SRT → 中文 SRT。转写通过 `audio-transcribe` Python SDK，翻译通过
-兼容 OpenAI 的 LLM API。工具负责字幕流程，不下载模型、不启动 LLM 服务。
+兼容 OpenAI 的 LLM API。转写 SDK 负责模型解析和缓存，LLM 服务需自行提供。
 
 ```sh
 ja2zh-srt input.mp3
 ja2zh-srt input.ja.srt
+ja2zh-srt input.ja.srt --glossary terms.txt
 ja2zh-srt /path/to/directory
 ja2zh-srt input.mp3 --llm-url http://127.0.0.1:4000/v1 --llm-model sakura
 ja2zh-srt check
 ```
 
-已有字幕默认跳过，`-f` 覆盖；目录先批量转写，再翻译。转写默认 CUDA／float16，
+已有字幕默认跳过，`-f` 覆盖。递归扫描目录时先转写再翻译。扩展名和语言后缀
+忽略大小写，例如 `demo.MP3` 会复用 `demo.JA.SRT`，新建中文文件名为
+`demo.zh.srt`。同一目录有多个同名同语言文件（仅后缀大小写不同）时跳过该组并报错。
+单项失败后继续其他文件，最后返回非零退出码。强制转写失败时不翻译对应的旧日文字幕。
+
+转写默认 CUDA／float16，
 缺少 CUDA 就报错，只有 `--device cpu` 明确允许 CPU／int8。Whisper 默认 `large-v3`，
-模型检查、下载、导入由 `audio-transcribe models` 管理，两者共享缓存及模型别名。
+可通过 `audio-transcribe models` 管理缓存和别名。首次使用未缓存的模型名时，SDK 可能联网下载模型。
 
 LLM 配置：`JA2ZH_SRT_LLM_URL`（默认 `http://127.0.0.1:4000/v1`）、
 `JA2ZH_SRT_API_KEY`、`JA2ZH_SRT_LLM_MODEL`（默认 `sakura`）。也可以传
@@ -21,8 +27,14 @@ LLM 配置：`JA2ZH_SRT_LLM_URL`（默认 `http://127.0.0.1:4000/v1`）、
 请求超时为一小时，允许本地服务排队和冷启动；不自动重试整个请求。
 若服务返回 `x-local-llm-warning`，CLI 显示可忽略的 RuntimeWarning，继续翻译。
 
-翻译按编号校验输出，保留 cue 编号、数量和时间轴。响应不符合编号约定时拆小批次
-重试，单条仍不合法就报错。日语转写使用 VAD、beam size 5，关闭 previous-text 条件。
+默认不附加术语。可用 `--glossary terms.txt` 传入 UTF-8 纯文本，每行一个词条，
+例如 `しお->汐 #人名`，内容会发给所配置的 LLM。Python 的 `SakuraConfig.from_env()`
+与 CLI 使用相同的 `JA2ZH_SRT_*` 变量和默认值，原 `SAKURA_*` 变量已停用。
+
+翻译保留原编号、顺序、数量和时间轴。编号不匹配、译文为空或模型未正常结束
+（`finish_reason` 不为 `stop`）时拆小批次重试，单条仍不合法就报错。
+字幕缺少编号、正文或没有任何条目时也会报错。每个文件完整写入后才原子替换目标。
+日语转写使用 VAD、beam size 5，关闭 previous-text 条件。
 仅翻译 SRT 时不会加载 Whisper 或检查本地 CUDA。
 
 ```sh
@@ -43,7 +55,7 @@ CUDA 包。系统 CUDA/WSL 运行库由 Nix 包装器提供，其他加速后端
 
 Nix builds resolve the project's `uv.lock` with uv2nix. Python dependencies,
 including optional extras, come from that lock; nixpkgs supplies the interpreter,
-system libraries and llama.cpp where applicable. The `build` dependency group
+and system libraries. The `build` dependency group
 locks `uv_build` in `uv.lock`. Nix builds use `--force-pep517` and explicitly
 provide that locked backend instead of uv's bundled version. Other build
 backends come from the `pyproject-build-systems` flake input.
@@ -66,6 +78,7 @@ Ruff, ty, pre-commit and the build backend are pinned in `uv.lock`. The default
 uv sync --locked
 uv run --locked pre-commit install
 uv run --locked pre-commit run --all-files
+uv run --locked python -m unittest discover -s tests -v
 ```
 
 `pre-commit install` is needed once per clone; subsequent commits run the hooks
@@ -76,7 +89,8 @@ these projects do not need it for development checks.
 `.envrc` and direnv are optional conveniences. If Python 3.14 and uv are already
 available, the commands above work directly. On NixOS, enter `nix develop`
 manually when the interpreter or native libraries for audio wheels are needed.
-The shell supplies tools and libraries; it does not create or sync `.venv`.
+On Linux the shell includes the C++ runtime and zlib for the audio wheels.
+It does not create or sync `.venv`.
 If Nix garbage collection removes the interpreter behind an old `.venv`, rerun
 `uv sync --locked` with the current Python available.
 
